@@ -60,8 +60,16 @@ UP = "#3ecf6e"
 DOWN = "#ff5c5c"
 MUTED = "#8a8f98"
 BAR_HEIGHT = 30
-SCROLL_STEP = 1      # פיקסלים לכל פריים
-FRAME_MS = 20        # כ-50 פריימים בשנייה
+# מהירויות תנועה: (מפתח, שם, פיקסלים לשנייה).
+# התזוזה מחושבת לפי הזמן שעבר בפועל ולא לפי מספר פריימים: הטיימר של Windows מעגל את
+# after() כלפי מעלה (20ms יוצא כ-31ms), וספירת פריימים נתנה 21/32/64 במקום 25/50/100.
+SPEEDS = [
+    ("slow", "איטי", 25),
+    ("medium", "בינוני", 50),
+    ("fast", "מהיר", 100),
+]
+SPEED_BY_KEY = {k: pps for k, _, pps in SPEEDS}
+FRAME_MS = 15
 GAP = 36             # רווח בין פריטים
 
 
@@ -77,6 +85,8 @@ GAP = 36             # רווח בין פריטים
 def default_config():
     return {
         "interval_sec": 60,
+        "speed": "medium",
+        "paused": False,
         "y": 0,
         "instruments": [
             {"symbol": s, "name": n, "category": c, "enabled": e, "custom": False}
@@ -271,6 +281,16 @@ class Ticker:
         self.menu.add_command(label="רענון עכשיו", command=self.refresh_now)
         self.menu.add_command(label="בדיקת נתונים", command=lambda: CheckWindow(self))
         self.menu.add_separator()
+        self.speed_var = tk.StringVar(value=self.cfg.get("speed", "medium"))
+        speed_menu = tk.Menu(self.menu, tearoff=0)
+        for key, label, _ in SPEEDS:
+            speed_menu.add_radiobutton(label=label, value=key, variable=self.speed_var,
+                                       command=lambda: self.set_speed(self.speed_var.get()))
+        self.menu.add_cascade(label="מהירות תנועה", menu=speed_menu)
+        self.paused_var = tk.BooleanVar(value=self.cfg.get("paused", False))
+        self.menu.add_checkbutton(label="עצירת תנועה", variable=self.paused_var,
+                                  command=lambda: self.set_paused(self.paused_var.get()))
+        self.menu.add_separator()
         self.menu.add_command(label="יציאה", command=self.quit)
         self.canvas.bind("<Button-3>", self.show_menu)
         self.canvas.bind("<Double-Button-1>", lambda e: self.open_settings())
@@ -373,13 +393,31 @@ class Ticker:
                 x = self._draw_item(x, inst) - GAP
 
     def animate(self):
-        if self.strip_width > 0:
-            self.canvas.move("strip", SCROLL_STEP, 0)
-            self.offset += SCROLL_STEP
-            if self.offset >= self.strip_width:
-                self.canvas.move("strip", -self.strip_width, 0)
-                self.offset -= self.strip_width
+        now = time.perf_counter()
+        elapsed = min(now - getattr(self, "_last_frame", now), 0.1)  # אחרי השהיה ארוכה לא "לקפוץ"
+        self._last_frame = now
+        if self.strip_width > 0 and not self.cfg.get("paused"):
+            pps = SPEED_BY_KEY.get(self.cfg.get("speed"), SPEED_BY_KEY["medium"])
+            self._carry = getattr(self, "_carry", 0.0) + pps * elapsed
+            step = int(self._carry)  # רק פיקסלים שלמים, השארית נצברת לפריים הבא
+            if step:
+                self._carry -= step
+                self.canvas.move("strip", step, 0)
+                self.offset += step
+                if self.offset >= self.strip_width:
+                    self.canvas.move("strip", -self.strip_width, 0)
+                    self.offset -= self.strip_width
         self.root.after(FRAME_MS, self.animate)
+
+    def set_speed(self, key):
+        self.cfg["speed"] = key
+        self.speed_var.set(key)
+        save_config(self.cfg)
+
+    def set_paused(self, paused):
+        self.cfg["paused"] = paused
+        self.paused_var.set(paused)
+        save_config(self.cfg)
 
     # --- הגדרות ---
     def open_settings(self):
@@ -389,7 +427,11 @@ class Ticker:
         self.settings_win = SettingsWindow(self)
 
     def apply_settings(self, cfg):
+        # מה שהשתנה מחוץ לחלון ההגדרות בזמן שהיה פתוח (גרירה, עצירה מהתפריט) נשמר כמו שהוא
+        cfg["y"] = self.cfg.get("y", 0)
+        cfg["paused"] = self.cfg.get("paused", False)
         self.cfg = cfg
+        self.speed_var.set(cfg.get("speed", "medium"))
         save_config(cfg)
         self.build_strip()
         self.refresh_now()
@@ -419,6 +461,12 @@ class SettingsWindow:
         current = next((i for i, (s, _) in enumerate(INTERVALS) if s == self.cfg["interval_sec"]), 2)
         self.interval.current(current)
         self.interval.pack(side="right", padx=8)
+        ttk.Label(top, text="מהירות תנועה").pack(side="right", padx=(16, 0))
+        self.speed = ttk.Combobox(top, state="readonly", width=8,
+                                  values=[label for _, label, _ in SPEEDS], justify="right")
+        keys = [k for k, _, _ in SPEEDS]
+        self.speed.current(keys.index(self.cfg.get("speed", "medium")) if self.cfg.get("speed") in keys else 1)
+        self.speed.pack(side="right", padx=8)
 
         self.nb = ttk.Notebook(self.win)
         self.nb.pack(fill="both", expand=True, padx=10)
@@ -535,6 +583,7 @@ class SettingsWindow:
 
     def save(self):
         self.cfg["interval_sec"] = INTERVALS[self.interval.current()][0]
+        self.cfg["speed"] = SPEEDS[self.speed.current()][0]
         self.ticker.apply_settings(self.cfg)
         self.win.destroy()
 
