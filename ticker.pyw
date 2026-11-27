@@ -6,6 +6,8 @@
 הרצה בלי חלון-קונסול: pythonw ticker.pyw (או לחיצה כפולה על הקובץ).
 """
 
+import atexit
+import ctypes
 import json
 import os
 import threading
@@ -87,7 +89,7 @@ def default_config():
         "interval_sec": 60,
         "speed": "medium",
         "paused": False,
-        "y": 0,
+        "edge": "top",  # top / bottom
         "instruments": [
             {"symbol": s, "name": n, "category": c, "enabled": e, "custom": False}
             for s, n, c, e in PRESETS
@@ -252,6 +254,62 @@ def format_price(quote, category):
     return f"{p:,.2f}{suffix}"
 
 
+# ---------- רישום כפס שולחן-עבודה (AppBar) ----------
+
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class _APPBARDATA(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint32), ("hWnd", ctypes.c_void_p),
+                ("uCallbackMessage", ctypes.c_uint), ("uEdge", ctypes.c_uint),
+                ("rc", _RECT), ("lParam", ctypes.c_ssize_t)]
+
+
+class AppBar:
+    """שומר רצועה בקצה המסך הראשי דרך SHAppBarMessage, כמו שורת-המשימות.
+    בלי זה הפס מכסה את שולי החלונות ואת פס-הכותרת של חלון ממוקסם."""
+
+    ABM_NEW, ABM_REMOVE, ABM_QUERYPOS, ABM_SETPOS = 0, 1, 2, 3
+    EDGES = {"top": 1, "bottom": 3}
+
+    def __init__(self, root):
+        user32 = ctypes.windll.user32
+        user32.GetAncestor.restype = ctypes.c_void_p
+        user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        self._shell = ctypes.windll.shell32.SHAppBarMessage
+        self._shell.argtypes = [ctypes.c_uint32, ctypes.POINTER(_APPBARDATA)]
+        self.hwnd = user32.GetAncestor(root.winfo_id(), 2)  # GA_ROOT: החלון העליון של Tk
+        self.registered = bool(self._call(self.ABM_NEW))
+        atexit.register(self.remove)
+
+    def _call(self, msg, edge=0, rect=(0, 0, 0, 0)):
+        abd = _APPBARDATA(cbSize=ctypes.sizeof(_APPBARDATA), hWnd=self.hwnd, uEdge=edge)
+        abd.rc = _RECT(*rect)
+        result = self._shell(msg, ctypes.byref(abd))
+        self.last_rect = (abd.rc.left, abd.rc.top, abd.rc.right, abd.rc.bottom)
+        return result
+
+    def set_edge(self, edge, width, height):
+        """מחזיר (left, top, right, bottom) של המקום שהתקבל מ-Windows."""
+        code = self.EDGES[edge]
+        screen_h = ctypes.windll.user32.GetSystemMetrics(1)
+        rect = (0, 0, width, height) if edge == "top" else (0, screen_h - height, width, screen_h)
+        if not self.registered:
+            return rect
+        self._call(self.ABM_QUERYPOS, code, rect)  # Windows מזיז מעבר לשורת-המשימות אם צריך
+        l, t, r, b = self.last_rect
+        rect = (l, t, r, t + height) if edge == "top" else (l, b - height, r, b)
+        self._call(self.ABM_SETPOS, code, rect)
+        return self.last_rect
+
+    def remove(self):
+        if self.registered:
+            self._call(self.ABM_REMOVE)
+            self.registered = False
+
+
 # ---------- פס-הטיקר ----------
 
 class Ticker:
@@ -270,8 +328,10 @@ class Ticker:
         root.attributes("-topmost", True)
         root.configure(bg=BG)
         self.screen_w = root.winfo_screenwidth()
-        y = max(0, min(self.cfg.get("y", 0), root.winfo_screenheight() - BAR_HEIGHT))
-        root.geometry(f"{self.screen_w}x{BAR_HEIGHT}+0+{y}")
+        root.geometry(f"{self.screen_w}x{BAR_HEIGHT}+0+0")
+        root.update_idletasks()
+        self.appbar = AppBar(root)
+        self.dock(self.cfg["edge"])
 
         self.canvas = tk.Canvas(root, bg=BG, highlightthickness=0, height=BAR_HEIGHT)
         self.canvas.pack(fill="both", expand=True)
@@ -311,8 +371,17 @@ class Ticker:
         self.root.geometry(f"+0+{y}")
 
     def drag_end(self, e):
-        self.cfg["y"] = self.root.winfo_y()
+        # שחרור בחצי העליון של המסך מצמיד למעלה, בחצי התחתון למטה
+        mid = self.root.winfo_y() + BAR_HEIGHT / 2
+        edge = "top" if mid < self.root.winfo_screenheight() / 2 else "bottom"
+        self.dock(edge)
+        self.cfg["edge"] = edge
         save_config(self.cfg)
+
+    def dock(self, edge):
+        """שומר לפס רצועה בקצה המסך (כמו שורת-המשימות), כך שחלונות ממוקסמים לא נכנסים מתחתיו."""
+        left, top, right, bottom = self.appbar.set_edge(edge, self.screen_w, BAR_HEIGHT)
+        self.root.geometry(f"{right - left}x{bottom - top}+{left}+{top}")
 
     def show_menu(self, e):
         label = "טרם עודכן" if not self.last_update else "עודכן: " + time.strftime("%H:%M:%S", self.last_update)
@@ -428,7 +497,7 @@ class Ticker:
 
     def apply_settings(self, cfg):
         # מה שהשתנה מחוץ לחלון ההגדרות בזמן שהיה פתוח (גרירה, עצירה מהתפריט) נשמר כמו שהוא
-        cfg["y"] = self.cfg.get("y", 0)
+        cfg["edge"] = self.cfg.get("edge", "top")
         cfg["paused"] = self.cfg.get("paused", False)
         self.cfg = cfg
         self.speed_var.set(cfg.get("speed", "medium"))
@@ -437,6 +506,7 @@ class Ticker:
         self.refresh_now()
 
     def quit(self):
+        self.appbar.remove()
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
