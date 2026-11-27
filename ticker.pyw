@@ -635,7 +635,20 @@ class CheckWindow:
         self.status.config(text=text)
 
 
+def already_running():
+    """מופע יחיד: mutex בשם קבוע. אם כבר קיים, טיקר אחר רץ. ה-handle נשמר עד סוף התהליך."""
+    global _MUTEX
+    try:
+        import ctypes
+        _MUTEX = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\MarketTickerSingleInstance")
+        return ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+    except Exception:
+        return False
+
+
 def main():
+    if already_running():
+        return
     try:  # חדות על מסכי High-DPI
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
