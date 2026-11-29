@@ -16,6 +16,7 @@ import tkinter as tk
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from tkinter import ttk
 
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "market_ticker")
@@ -56,6 +57,7 @@ PRESETS = [
 UA = {"User-Agent": "Mozilla/5.0"}
 FONT = ("Segoe UI", 11)
 FONT_BOLD = ("Segoe UI", 11, "bold")
+FONT_SMALL = ("Segoe UI", 9)  # זמן-השער ליד כלי שאינו חי
 BG = "#14161b"
 FG = "#e8e8e8"
 UP = "#3ecf6e"
@@ -197,12 +199,41 @@ FRESH_LIMIT_MIN = 20  # בשעות מסחר: שער ישן מזה = מיושן (
 MATCH_TOLERANCE = 0.5  # אחוז פער מותר בין המקורות (זמני-הציטוט שלהם לא זהים)
 
 
-def assess(quote, second_price, now=None):
-    """מחזיר (גיל-בדקות, מצב-שוק, פער-באחוזים או None, פסק-דין, תקין?)."""
-    now = now or time.time()
+def market_state(quote, now):
+    """מחזיר (גיל-השער-בדקות או None, האם השוק פתוח עכשיו)."""
     age_min = (now - quote["time"]) / 60 if quote.get("time") else None
     reg = quote.get("regular") or {}
     is_open = bool(reg) and reg.get("start", 0) <= now <= reg.get("end", 0)
+    return age_min, is_open
+
+
+HE_DAYS = ["שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת", "ראשון"]  # לפי tm_wday: שני=0
+
+
+def quote_stamp(quote, now=None):
+    """מתי נקבע השער, לתצוגה בפס. None כשהשער חי (שוק פתוח ושער טרי), כי אז אין מה לומר.
+    אחרת רשימת חלקים לפי סדר-הקריאה: ["17:25"] להיום, ["שישי", "23:00"] לשבוע האחרון,
+    ["20/11", "23:00"] למה שישן יותר. החלקים נפרדים כדי ש-tkinter לא יערבב עברית וספרות."""
+    now = now or time.time()
+    if not quote.get("time"):
+        return None
+    age_min, is_open = market_state(quote, now)
+    if is_open and age_min <= FRESH_LIMIT_MIN:
+        return None
+    t = time.localtime(quote["time"])
+    hhmm = time.strftime("%H:%M", t)
+    days_ago = (date.fromtimestamp(now) - date.fromtimestamp(quote["time"])).days
+    if days_ago == 0:
+        return [hhmm]
+    if days_ago < 7:
+        return [HE_DAYS[t.tm_wday], hhmm]
+    return [time.strftime("%d/%m", t), hhmm]
+
+
+def assess(quote, second_price, now=None):
+    """מחזיר (גיל-בדקות, מצב-שוק, פער-באחוזים או None, פסק-דין, תקין?)."""
+    now = now or time.time()
+    age_min, is_open = market_state(quote, now)
     diff = None
     if second_price:
         diff = (quote["price"] - second_price) / second_price * 100
@@ -429,11 +460,14 @@ class Ticker:
             sign = "▲" if pct > 0 else "▼" if pct < 0 else "■"
             parts.append((format_price(q, inst["category"]), FONT, FG))
             parts.append((f"{sign} {abs(pct):.2f}%", FONT, color))
+            stamp = quote_stamp(q)
+            if stamp:
+                parts.extend((s, FONT_SMALL, MUTED) for s in stamp)
         x = x_right
         for text, font, color in parts:
             item = c.create_text(x, mid, text=text, font=font, fill=color, anchor="e", tags="strip")
             bbox = c.bbox(item)
-            x = bbox[0] - 8
+            x = bbox[0] - (4 if font is FONT_SMALL else 8)
         return x
 
     def build_strip(self):
