@@ -58,6 +58,7 @@ UA = {"User-Agent": "Mozilla/5.0"}
 FONT = ("Segoe UI", 11)
 FONT_BOLD = ("Segoe UI", 11, "bold")
 FONT_SMALL = ("Segoe UI", 9)  # זמן-השער ליד כלי שאינו חי
+FONT_SHEKEL = ("Arial", 11)   # ב-Segoe UI הסימן ₪ בגובה אות קטנה; ב-Arial בגובה הספרות
 BG = "#14161b"
 FG = "#e8e8e8"
 UP = "#3ecf6e"
@@ -458,7 +459,11 @@ class Ticker:
             pct = q["change_pct"]
             color = UP if pct > 0 else DOWN if pct < 0 else MUTED
             sign = "▲" if pct > 0 else "▼" if pct < 0 else "■"
-            parts.append((format_price(q, inst["category"]), FONT, FG))
+            price = format_price(q, inst["category"])
+            if price.endswith(" ₪"):  # ב-Segoe UI הסימן בגובה אות קטנה ונראה משובש, ולכן מצויר בנפרד
+                parts.append(("₪", FONT_SHEKEL, FG))
+                price = price[:-2]
+            parts.append((price, FONT, FG))
             parts.append((f"{sign} {abs(pct):.2f}%", FONT, color))
             stamp = quote_stamp(q)
             if stamp:
@@ -467,7 +472,7 @@ class Ticker:
         for text, font, color in parts:
             item = c.create_text(x, mid, text=text, font=font, fill=color, anchor="e", tags="strip")
             bbox = c.bbox(item)
-            x = bbox[0] - (4 if font is FONT_SMALL else 8)
+            x = bbox[0] - (4 if font in (FONT_SMALL, FONT_SHEKEL) else 8)
         return x
 
     def build_strip(self):
